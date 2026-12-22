@@ -2,6 +2,8 @@ import re
 
 from flask import request
 
+from .frontend import client_header, trusted
+
 AI_AGENTS = [
     ("chatgpt-user", "ChatGPT agent"),
     ("oai-searchbot", "OpenAI SearchBot"),
@@ -233,21 +235,21 @@ def _ua_has(ua, needle):
 
 
 def _client_label():
-    h = request.headers
-    if h.get("Signature-Agent") or h.get("Signature-Input"):
+    h = client_header
+    if h("Signature-Agent") or h("Signature-Input"):
         return "automation", "agent signature header (unverified)"
-    ua = (h.get("User-Agent") or "").lower()
+    ua = (h("User-Agent") or "").lower()
     if not ua:
         return "automation", "no User-Agent"
     for needle, label in AI_AGENTS:
         if _ua_has(ua, needle):
             return "ai", label
-    if "headless" in (h.get("Sec-CH-UA") or "").lower():
+    if "headless" in (h("Sec-CH-UA") or "").lower():
         return "automation", "Headless Chrome (client hints)"
     for needle, label in AUTOMATION:
         if _ua_has(ua, needle):
             return "automation", label
-    if any(m in ua for m in BROWSER_MARKERS) and not h.get("Accept-Language"):
+    if any(m in ua for m in BROWSER_MARKERS) and not h("Accept-Language"):
         return "automation", "browser UA without Accept-Language"
     return None
 
@@ -256,5 +258,8 @@ def classify_client():
     found = _client_label()
     auth = (request.headers.get("Authorization") or "").lower()
     if auth.startswith("token "):
+        if trusted():
+            # The token is how the frontend calls CTFd for the player, not a script of the player's.
+            return found or ("frontend", "through the frontend")
         return "api-token", "API token" + (f" · {found[1]}" if found else "")
     return found

@@ -5,11 +5,11 @@ from flask import g, jsonify, request
 
 from CTFd.cache import cache
 from CTFd.models import db
-from CTFd.utils.user import get_ip
 
 from .common import account_key
 from .models import LockoutEvent
 from .settings import lock_settings
+from .frontend import client_ip
 
 ATTEMPT_PATH = "/api/v1/challenges/attempt"
 log = logging.getLogger("warden")
@@ -98,7 +98,7 @@ def after_request(response):
                 team_id=team_id,
                 user_id=user_id,
                 challenge_id=challenge_id,
-                ip=get_ip(),
+                ip=client_ip(),
                 attempts=count,
             )
         )

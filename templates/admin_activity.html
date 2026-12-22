@@ -31,13 +31,14 @@
     User agents are self-reported. A download cannot establish AI use or a later upload.
     Each successful challenge file request is logged, including partial transfers (206).
     Similar non-file requests are sampled every ten minutes. WebDriver alone identifies no specific tool.
+    &ldquo;No account&rdquo; is a request nobody was signed in for, reported by a frontend, or one whose account was deleted.
   </p>
 
   {% call filter_bar(filters, 'warden.activity') %}
     <label class="sr-only" for="kind">Signal</label>
     <select id="kind" name="kind" class="form-control mr-2 mb-2">
       <option value="">All signals</option>
-      {% for value, label in [('browser-signals', 'Browser automation signals'), ('playwright', 'Playwright indicators'), ('attachment', 'Attachments'), ('attachment-ai', 'Attachments · AI client'), ('attachment-automation', 'Attachments · automation'), ('ai', 'AI client'), ('api-token', 'API token'), ('automation', 'Automation')] %}
+      {% for value, label in [('browser-signals', 'Browser automation signals'), ('playwright', 'Playwright indicators'), ('attachment', 'Attachments'), ('attachment-ai', 'Attachments · AI client'), ('attachment-automation', 'Attachments · automation'), ('ai', 'AI client'), ('api-token', 'API token'), ('automation', 'Automation'), ('frontend', 'Through the frontend')] %}
       <option value="{{ value }}" {% if kind == value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
@@ -67,7 +68,7 @@
     <div class="table-responsive"><table class="table mt-2">
       <thead><tr><th>Account</th><th>AI client</th><th>API token</th><th>Automation</th><th>Attachments</th><th>Clients</th></tr></thead>
       <tbody>{% for row in summary %}<tr>
-        <td>{% if row.team %}<a href="{{ url_for('warden.account', account_id=row.team.id) }}">{{ row.team.name }}</a>{% elif row.user %}<a href="{{ warden_user_url(row.user.id) }}">{{ row.user.name }}</a>{% else %}Deleted account{% endif %}</td>
+        <td>{% if row.team %}<a href="{{ url_for('warden.account', account_id=row.team.id) }}">{{ row.team.name }}</a>{% elif row.user %}<a href="{{ warden_user_url(row.user.id) }}">{{ row.user.name }}</a>{% else %}No account{% endif %}</td>
         <td>{{ row.ai }}</td><td>{{ row.token }}</td><td>{{ row.auto }}</td><td>{{ row.files }}</td><td>{{ row.labels | join(', ') }}</td>
       </tr>{% endfor %}</tbody>
     </table></div>
@@ -79,7 +80,7 @@
     <tbody>{% for e in events %}<tr>
       <td class="text-nowrap">{{ e.date.strftime('%m-%d %H:%M:%S') }}</td>
       <td><span class="badge badge-secondary">{{ e.kind }}</span><span class="d-block mt-1">{{ e.label }}</span></td>
-      <td>{% if e.user_id in users %}<a href="{{ warden_user_url(e.user_id) }}">{{ users[e.user_id].name }}</a>{% else %}Deleted account{% endif %}{% if e.team_id in teams %}<small class="d-block"><a class="text-muted" href="{{ url_for('warden.account', account_id=e.team_id) }}">{{ teams[e.team_id].name }}</a></small>{% endif %}</td>
+      <td>{% if e.user_id in users %}<a href="{{ warden_user_url(e.user_id) }}">{{ users[e.user_id].name }}</a>{% else %}<span class="text-muted">No account</span>{% endif %}{% if e.team_id in teams %}<small class="d-block"><a class="text-muted" href="{{ url_for('warden.account', account_id=e.team_id) }}">{{ teams[e.team_id].name }}</a></small>{% endif %}</td>
       <td class="text-nowrap" style="white-space:nowrap; min-width:10rem"><code style="white-space:nowrap; word-break:normal; overflow-wrap:normal">{{ e.ip or '—' }}</code></td>
       <td style="min-width:14rem; overflow-wrap:anywhere">
         <code>{{ e.method }} {{ e.path or '' }}</code>

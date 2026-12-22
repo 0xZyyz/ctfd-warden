@@ -105,6 +105,16 @@ as locked on the admin page.
 
 Use `1`/`0` (or `true`/`false`, `on`/`off`). Unset means the admin page decides.
 
+### A frontend in front of CTFd
+
+If players use another site that calls CTFd for them (a custom scoreboard, a game, an app), CTFd
+sees that site and not the players. Make a **frontend key** on **Admin → Warden** (or set
+`WARDEN_FRONTEND_KEY`), and have the site send it with the player's address, `User-Agent` and
+device id on each call. Warden then judges the player's client, attributes downloads made with
+CTFd's signed file links, and takes reports of the requests the site refuses itself, such as an
+AI assistant fetching a link a player pasted into it. The headers, the report endpoint and an
+example are in [docs/frontend.md](docs/frontend.md).
+
 ### Flag sharing
 
 Flag sharing can only be detected when teams get **different** flags. Two common ways:

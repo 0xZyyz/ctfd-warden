@@ -1,12 +1,12 @@
 from datetime import datetime
 
 import sqlalchemy as sa
-from flask import render_template, request
+from flask import g, render_template, request
 
 from CTFd.models import Challenges, Flags, Teams, Tokens, Users, db
 from CTFd.utils.decorators import admins_only
 
-from . import accounts, blocks, fastsolves, honeypots, settings, sharing
+from . import accounts, blocks, fastsolves, frontend, honeypots, settings, sharing
 from .common import blueprint, handle_removal, teams_mode, template
 from .filters import Filters, like
 from .models import ClientEvent, DeviceSession, FlagShare, HoneypotHit, LockoutEvent
@@ -69,6 +69,17 @@ def _handle_post():
             if settings.env_override(name) is None:
                 settings.set_enabled(name, request.form.get(name) == "on")
         return "Features saved."
+    if action == "frontend-key":
+        if frontend.source() == "env":
+            return "The frontend key is set by WARDEN_FRONTEND_KEY: change it there."
+        # Shown once on this page; only its digest is stored.
+        g.warden_frontend_key = frontend.generate_key()
+        return "New frontend key made. Any earlier key no longer works."
+    if action == "frontend-off":
+        if frontend.source() == "env":
+            return "The frontend key is set by WARDEN_FRONTEND_KEY: remove it there."
+        frontend.clear_key()
+        return "Frontend key removed. Forwarded client headers are ignored again."
     if action == "lock-settings":
         values = {k: _int(request.form.get(k)) for k in settings.LOCK_DEFAULTS}
         if any(v is None or v < settings.LOCK_MINIMUMS[k] for k, v in values.items()):
@@ -158,6 +169,9 @@ def overview():
         message=message,
         features=_feature_rows(),
         enabled={name: settings.enabled(name) for name in settings.FEATURES},
+        frontend_source=frontend.source(),
+        frontend_key=g.get("warden_frontend_key"),
+        frontend_headers=(frontend.KEY_HEADER, frontend.IP_HEADER, frontend.PREFIX + "User-Agent", frontend.DEVICE_HEADER),
         lock=settings.lock_settings(),
         lockouts=lockouts,
         blocks=block_rows,
@@ -205,7 +219,7 @@ def activity():
         query = query.filter_by(method="JS", kind="automation")
     elif kind == "playwright":
         query = query.filter(sa.or_(like(ClientEvent.user_agent, "playwright"), like(ClientEvent.label, "playwright")))
-    elif kind in ("ai", "api-token", "automation"):
+    elif kind in ("ai", "api-token", "automation", "frontend"):
         query = query.filter_by(kind=kind)
     user_id = request.args.get("user_id", type=int)
     if user_id:

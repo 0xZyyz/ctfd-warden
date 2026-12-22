@@ -6,8 +6,7 @@ from flask import request
 
 from CTFd.cache import cache
 from CTFd.models import db
-from CTFd.utils.user import get_ip
-
+from . import frontend
 from .models import DeviceSession
 
 COOKIE = "warden_device"
@@ -16,6 +15,9 @@ STATIC_ENDPOINTS = ("views.themes", "views.themes_beta", "views.files")
 
 
 def device_id():
+    if frontend.trusted():
+        # The frontend keeps the device id for the player's browser; its own cookies say nothing.
+        return frontend.client_device()
     value = request.cookies.get(COOKIE, "")
     return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
 
@@ -28,7 +30,7 @@ def before_request(user):
         return
     try:
         now = datetime.utcnow()
-        ua = (request.headers.get("User-Agent") or "")[:255]
+        ua = (frontend.client_header("User-Agent") or "")[:255]
         row = DeviceSession.query.filter_by(device_id=current, user_id=user.id).first()
         if row is None:
             db.session.add(
@@ -36,20 +38,20 @@ def before_request(user):
                     device_id=current,
                     user_id=user.id,
                     user_agent=ua,
-                    ip=get_ip(),
+                    ip=frontend.client_ip(),
                     first_seen=now,
                     last_seen=now,
                 )
             )
         else:
-            row.last_seen, row.user_agent, row.ip = now, ua, get_ip()
+            row.last_seen, row.user_agent, row.ip = now, ua, frontend.client_ip()
         db.session.commit()
     except Exception:
         db.session.rollback()
 
 
 def after_request(response):
-    if device_id() is not None or request.endpoint in STATIC_ENDPOINTS:
+    if frontend.trusted() or device_id() is not None or request.endpoint in STATIC_ENDPOINTS:
         return
     response.set_cookie(
         COOKIE,

@@ -4,10 +4,10 @@ from flask import g, request
 
 from CTFd.models import Submissions, db
 from CTFd.utils import get_config, set_config
-from CTFd.utils.user import get_ip
 
 from .common import teams_mode
 from .models import FlagShare
+from .frontend import client_ip
 
 WATCH_KEY = "warden_shared_flag_challenges"
 ATTEMPT_PATH = "/api/v1/challenges/attempt"
@@ -98,7 +98,7 @@ def after_request(response):
     if owner is None:
         return
     try:
-        if _record(challenge_id, flag, owner, team_id, user_id, status, get_ip()):
+        if _record(challenge_id, flag, owner, team_id, user_id, status, client_ip()):
             db.session.commit()
     except Exception:
         db.session.rollback()

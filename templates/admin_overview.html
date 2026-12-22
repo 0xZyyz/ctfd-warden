@@ -33,6 +33,36 @@
 
   <hr class="my-5">
 
+  <h3>A frontend in front of CTFd {% if not frontend_source %}<span class="badge badge-secondary">not set up</span>{% endif %}</h3>
+  <p class="text-muted">
+    For events where players use another site that calls CTFd for them. CTFd then sees that site, not the players:
+    with this key the site tells Warden whose browser each call is for, and reports the requests it refuses itself.
+    Without the key, forwarded client headers are ignored. See <code>docs/frontend.md</code>.
+  </p>
+  {% if frontend_key %}
+  <div class="alert alert-warning">
+    <p class="mb-2">Copy this key into the frontend now. It is not stored and will not be shown again.</p>
+    <code style="user-select:all; overflow-wrap:anywhere">{{ frontend_key }}</code>
+    <p class="mb-0 mt-2 small">The frontend sends it as <code>{{ frontend_headers[0] }}</code>, with <code>{{ frontend_headers[1] }}</code>, <code>{{ frontend_headers[2] }}</code> and <code>{{ frontend_headers[3] }}</code> for the player it is calling for.</p>
+  </div>
+  {% endif %}
+  {% if frontend_source == 'env' %}
+  <p>A key is set by <code>WARDEN_FRONTEND_KEY</code>.</p>
+  {% else %}
+  <form method="POST" class="d-inline" {% if frontend_source %}onsubmit="return confirm('Make a new key? The frontend stops being trusted until it has the new one.');"{% endif %}>
+    {{ nonce('frontend-key') }}
+    <button type="submit" class="btn btn-primary">{{ 'Make a new key' if frontend_source else 'Make a frontend key' }}</button>
+  </form>
+  {% if frontend_source %}
+  <form method="POST" class="d-inline" onsubmit="return confirm('Remove the frontend key?');">
+    {{ nonce('frontend-off') }}
+    <button type="submit" class="btn btn-outline-secondary">Remove the key</button>
+  </form>
+  {% endif %}
+  {% endif %}
+
+  <hr class="my-5">
+
   {{ filter_bar(filters, 'warden.overview', 'Filter lockouts and blocks') }}
 
   <h3>Flag brute-force lockout {% if not enabled.flag_lockout %}<span class="badge badge-secondary">off</span>{% endif %}</h3>

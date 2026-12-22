@@ -1,9 +1,10 @@
+import re
 from datetime import datetime, timedelta
 
 import pytest
 
 from CTFd.models import Flags, Teams, Users, db
-from CTFd.plugins.warden import accounts, blocks, fastsolves, honeypots, settings, sharing
+from CTFd.plugins.warden import accounts, blocks, fastsolves, frontend, honeypots, settings, sharing
 from CTFd.plugins.warden.models import (
     ClientEvent,
     DeviceSession,
@@ -795,3 +796,182 @@ def test_player_token_browser_signal_filter(app):
             page = client.get("/admin/warden/activity?kind=" + kind)
             assert page.data.count(b"JS /challenges") == 1
             assert b"Playwright, WebDriver" in page.data
+
+
+# --- A frontend between the players and CTFd -------------------------------------------------
+
+CHATGPT = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot"
+
+
+def frontend_key(app):
+    with app.app_context():
+        return frontend.generate_key()
+
+
+def token_headers(app, user_id):
+    with app.app_context():
+        user = Users.query.get(user_id)
+        value = generate_user_token(user, expiration=datetime.utcnow() + timedelta(days=1)).value
+    return {"Authorization": f"Token {value}", "Content-Type": "application/json"}
+
+
+def forwarded(key, ip="203.0.113.7", ua=BROWSER["User-Agent"], lang="en", **extra):
+    """What a trusted frontend sends: its own User-Agent, and the player's client in X-Warden-Client-*."""
+    headers = {
+        "User-Agent": "node",
+        "X-Warden-Frontend-Key": key,
+        "X-Warden-Client-IP": ip,
+        "X-Warden-Client-User-Agent": ua,
+    }
+    if lang:
+        headers["X-Warden-Client-Accept-Language"] = lang
+    headers.update(extra)
+    return headers
+
+
+def test_frontend_forwards_the_players_client(app):
+    user_id = player(app)
+    key = frontend_key(app)
+    auth = token_headers(app, user_id)
+    with app.test_client() as client:
+        # An ordinary browser, then an AI agent, both through the frontend.
+        assert client.get("/api/v1/users/me", headers={**auth, **forwarded(key)}).status_code == 200
+        client.get("/api/v1/challenges", headers={**auth, **forwarded(key, ip="198.51.100.9", ua=CHATGPT, lang=None)})
+        # The frontend's own call (no client): nothing to record.
+        client.get("/api/v1/scoreboard", headers={**auth, "User-Agent": "node", "X-Warden-Frontend-Key": key})
+    with app.app_context():
+        events = ClientEvent.query.order_by(ClientEvent.id).all()
+        assert [(e.kind, e.label, e.ip) for e in events] == [
+            ("frontend", "through the frontend", "203.0.113.7"),
+            ("ai", "ChatGPT agent", "198.51.100.9"),
+        ]
+        assert events[0].user_agent == BROWSER["User-Agent"]
+        assert {e.user_id for e in events} == {user_id}
+
+
+def test_forwarded_client_headers_need_the_key(app):
+    user_id = player(app)
+    frontend_key(app)
+    auth = token_headers(app, user_id)
+    spoof = {"X-Warden-Client-IP": "203.0.113.7", "X-Warden-Client-User-Agent": CHATGPT}
+    with app.test_client() as client:
+        for key in (None, "not-the-key"):
+            headers = {**auth, **BROWSER, **spoof, **({"X-Warden-Frontend-Key": key} if key else {})}
+            assert client.get("/api/v1/users/me", headers=headers).status_code == 200
+    with app.app_context():
+        events = ClientEvent.query.all()
+        # A player's own token, judged on the request's real headers and address.
+        assert [(e.kind, e.user_agent) for e in events] == [("api-token", BROWSER["User-Agent"])]
+        assert events[0].ip != "203.0.113.7"
+
+
+def test_signed_file_link_is_attributed_to_its_player(app, monkeypatch):
+    from types import SimpleNamespace
+
+    from flask import Response
+
+    from CTFd.utils.security.signing import serialize
+
+    user_id = player(app)
+    key = frontend_key(app)
+    with app.app_context():
+        challenge = gen_challenge(db, name="Archive")
+        file = gen_file(db, "hidden/brief.zip", challenge_id=challenge.id)
+        token = serialize({"user_id": user_id, "team_id": None, "file_id": file.id})
+    uploader = SimpleNamespace(download=lambda location: Response("data"))
+    monkeypatch.setattr("CTFd.views.get_uploader", lambda: uploader)
+    link = f"/files/hidden/brief.zip?token={token}"
+    with app.test_client() as client:
+        # The link pasted into an assistant: fetched by the assistant, with no session.
+        assert client.get(link, headers={"User-Agent": "Claude-User/1.0"}).status_code == 200
+        # The same through a frontend that passes signed links on.
+        assert client.get(link, headers=forwarded(key, ip="198.51.100.9", ua=CHATGPT, lang=None)).status_code == 200
+        # No token and no session: refused, and nobody to attribute it to.
+        assert client.get("/files/hidden/brief.zip", headers=BROWSER).status_code == 403
+    with app.app_context():
+        events = ClientEvent.query.order_by(ClientEvent.id).all()
+        assert [(e.kind, e.user_id, e.path, e.ip) for e in events] == [
+            ("ai", user_id, "/files/brief.zip", "127.0.0.1"),
+            ("ai", user_id, "/files/brief.zip", "198.51.100.9"),
+        ]
+        assert events[0].label == "Claude · 200 · Archive"
+        assert events[1].label == "ChatGPT agent · 200 · Archive"
+        assert "token" not in (events[0].path + (events[0].referer or ""))
+
+
+def test_frontend_reports_requests_ctfd_never_sees(app):
+    user_id = player(app)
+    key = frontend_key(app)
+    url = "/warden/frontend/event"
+    refused = {"path": "/api/challenges/3/files/0?download=1", "method": "GET", "status": 401}
+    with app.test_client() as client:
+        assert client.post(url, json=refused).status_code == 403
+        assert client.post(url, json=refused, headers={"X-Warden-Frontend-Key": "not-the-key"}).status_code == 403
+        # An ordinary browser that was refused is not news.
+        assert client.post(url, json=refused, headers=forwarded(key)).get_json() == {"success": True, "recorded": False}
+        # An AI agent nobody was signed in for.
+        agent = forwarded(key, ip="198.51.100.9", ua=CHATGPT, lang=None)
+        assert client.post(url, json=refused, headers=agent).get_json() == {
+            "success": True, "recorded": True, "kind": "ai", "label": "ChatGPT agent",
+        }
+        assert client.post(url, json=refused, headers=agent).get_json()["recorded"] is False  # the retry
+        # A script on a link the frontend made for a player.
+        script = forwarded(key, ua="python-requests/2.32.0", lang=None)
+        body = {"path": "/files/brief.zip", "status": 200, "user_id": user_id}
+        assert client.post(url, json=body, headers=script).get_json()["kind"] == "automation"
+        # The frontend's own verdict on an ordinary-looking browser.
+        body = {"path": "/world", "method": "JS", "kind": "automation", "label": "Playwright", "user_id": user_id}
+        assert client.post(url, json=body, headers=forwarded(key)).get_json()["recorded"] is True
+        assert client.post(url, json={"path": "/x", "user_id": 99999}, headers=agent).status_code == 404
+        assert client.post(url, data="nope", headers=agent).status_code == 400
+    with app.app_context():
+        events = ClientEvent.query.order_by(ClientEvent.id).all()
+        assert [(e.user_id, e.kind, e.label, e.method, e.path) for e in events] == [
+            (None, "ai", "ChatGPT agent · 401", "GET", "/api/challenges/3/files/0"),
+            (user_id, "automation", "python-requests · 200", "GET", "/files/brief.zip"),
+            (user_id, "automation", "Playwright", "JS", "/world"),
+        ]
+        assert events[0].ip == "198.51.100.9"
+    with login_as_user(app, name="admin") as admin:
+        page = admin.get("/admin/warden/activity?kind=ai").get_data(as_text=True)
+        assert "ChatGPT agent · 401" in page and "No account" in page
+
+
+def test_frontend_keeps_the_device_id(app):
+    first, second = player(app), player(app, "second")
+    key = frontend_key(app)
+    device = "ab" * 16
+    with app.test_client() as client:
+        for user_id in (first, second):
+            headers = {**token_headers(app, user_id), **forwarded(key), "X-Warden-Client-Device": device}
+            response = client.get("/api/v1/users/me", headers=headers)
+            assert response.status_code == 200
+            assert "warden_device" not in (response.headers.get("Set-Cookie") or "")
+    with app.app_context():
+        rows = DeviceSession.query.order_by(DeviceSession.user_id).all()
+        assert [(r.device_id, r.user_id, r.ip) for r in rows] == [
+            (device, first, "203.0.113.7"),
+            (device, second, "203.0.113.7"),
+        ]
+        assert rows[0].user_agent == BROWSER["User-Agent"]
+
+
+def test_admin_makes_and_removes_the_frontend_key(app):
+    url = "/warden/frontend/event"
+    report = {"path": "/files/x", "status": 401}
+    with login_as_user(app, name="admin") as admin:
+        page = admin.get("/admin/warden").get_data(as_text=True)
+        assert "not set up" in page
+        page = admin.post("/admin/warden", data={"action": "frontend-key", "nonce": nonce(admin)}).get_data(as_text=True)
+        key = re.search(r'overflow-wrap:anywhere">([^<]+)</code>', page).group(1)
+        assert "It is not stored" in page
+        # Only the digest is kept, and the key is shown once.
+        assert key not in admin.get("/admin/warden").get_data(as_text=True)
+        with app.app_context():
+            assert frontend.source() == "config"
+    with app.test_client() as client:
+        assert client.post(url, json=report, headers=forwarded(key, ua=CHATGPT, lang=None)).get_json()["recorded"] is True
+    with login_as_user(app, name="admin") as admin:
+        admin.post("/admin/warden", data={"action": "frontend-off", "nonce": nonce(admin)})
+    with app.test_client() as client:
+        assert client.post(url, json=report, headers=forwarded(key, ua=CHATGPT, lang=None)).status_code == 403

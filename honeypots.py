@@ -4,9 +4,9 @@ from flask import request
 
 from CTFd.models import Challenges, db
 from CTFd.utils import get_config, set_config
-from CTFd.utils.user import get_ip
 
 from .models import HoneypotHit
+from .frontend import client_ip
 
 KEY = "warden_honeypot_flags"
 ATTEMPT_PATH = "/api/v1/challenges/attempt"
@@ -85,7 +85,7 @@ def before_request(path, user):
                 team_id=user.team_id,
                 user_id=user.id,
                 flag=flag[:255],
-                ip=get_ip(),
+                ip=client_ip(),
             )
         )
         db.session.commit()
