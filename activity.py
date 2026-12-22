@@ -3,12 +3,12 @@ import hashlib
 from flask import jsonify, request
 
 from CTFd.cache import cache
-from CTFd.models import db
+from CTFd.models import ChallengeFiles, db
 from CTFd.utils.user import authed, get_current_user, get_ip, is_admin
 
 from . import settings
 from .common import ASSETS, blueprint, request_path
-from .detection import classify_client
+from .detection import _client_label, classify_client
 from .models import ClientEvent
 
 SAMPLE_WINDOW = 600
@@ -29,7 +29,7 @@ def _record(user, kind, label, method=None, path=None):
                 label=label[:64],
                 ip=get_ip(),
                 user_agent=_header("User-Agent"),
-                referer=_header("Referer"),
+                referer=None if request.endpoint == "views.files" else _header("Referer"),
                 method=method or request.method,
                 path=(path or request_path())[:255],
             )
@@ -46,13 +46,42 @@ def before_request(path, user):
     if not found:
         return
     kind, label = found
+    # The finals frontend authenticates player calls with tokens. Keep the
+    # browser's client signal visible even when the transport is token-based.
+    if kind == "api-token":
+        client = _client_label()
+        if client:
+            kind = client[0]
     ua = request.headers.get("User-Agent") or ""
-    key = f"warden:client:{user.id}:{kind}:{hashlib.sha256(ua.encode()).hexdigest()[:12]}"
+    # Sample per route so session checks cannot mask a flag attempt or instance action.
+    key = f"warden:client:{user.id}:{kind}:{request.method}:{request.endpoint}:{hashlib.sha256(ua.encode()).hexdigest()[:12]}"
     if cache.add(key, 1, timeout=SAMPLE_WINDOW):
         _record(user, kind, label)
 
 
+def _attachment(response):
+    if request.method != "GET" or response.status_code not in (200, 206):
+        return
+    if not authed() or is_admin():
+        return
+    user = get_current_user()
+    if user is None:
+        return
+    file = ChallengeFiles.query.filter_by(location=request.view_args["path"]).first()
+    if not file or not file.challenge:
+        return
+    # Only retain the filename. Signed URLs and storage directories are private.
+    filename = file.location.rsplit("/", 1)[-1]
+    kind, client = _client_label() or ("attachment", "")
+    label = f"{response.status_code} · {file.challenge.name}"
+    if client:
+        label = f"{client} · {label}"
+    _record(user, kind, label, path=f"/files/{filename}")
+
+
 def after_request(response):
+    if request.endpoint == "views.files":
+        return _attachment(response)
     if (
         request.method != "POST"
         or request_path().rstrip("/") != "/api/v1/tokens"

@@ -8,7 +8,7 @@ from CTFd.utils.decorators import admins_only
 
 from . import accounts, blocks, fastsolves, honeypots, settings, sharing
 from .common import blueprint, handle_removal, teams_mode, template
-from .filters import Filters
+from .filters import Filters, like
 from .models import ClientEvent, DeviceSession, FlagShare, HoneypotHit, LockoutEvent
 
 
@@ -193,13 +193,24 @@ def activity():
         teams=(ClientEvent.team_id,),
         ips=(ClientEvent.ip,),
     )
+    agent = request.args.get("agent", "").strip()[:128]
+    if agent:
+        query = query.filter(like(ClientEvent.user_agent, agent))
     kind = request.args.get("kind", "")
-    if kind in ("ai", "api-token", "automation"):
+    if kind in ("attachment", "attachment-ai", "attachment-automation"):
+        query = query.filter(ClientEvent.path.startswith("/files/"), ClientEvent.method == "GET")
+        if kind != "attachment":
+            query = query.filter_by(kind=kind.split("-", 1)[1])
+    elif kind == "browser-signals":
+        query = query.filter_by(method="JS", kind="automation")
+    elif kind == "playwright":
+        query = query.filter(sa.or_(like(ClientEvent.user_agent, "playwright"), like(ClientEvent.label, "playwright")))
+    elif kind in ("ai", "api-token", "automation"):
         query = query.filter_by(kind=kind)
     user_id = request.args.get("user_id", type=int)
     if user_id:
         query = query.filter_by(user_id=user_id)
-    pagination = query.order_by(ClientEvent.id.desc()).paginate(
+    pagination = query.order_by(ClientEvent.date.desc(), ClientEvent.id.desc()).paginate(
         page=max(1, request.args.get("page", 1, type=int)), per_page=100, error_out=False
     )
     events = pagination.items
@@ -243,11 +254,15 @@ def activity():
                 "ai": 0,
                 "token": 0,
                 "auto": 0,
+                "files": 0,
                 "labels": set(),
                 "last": e.date,
             },
         )
-        row["ai" if e.kind == "ai" else "token" if e.kind == "api-token" else "auto"] += 1
+        if e.method == "GET" and (e.path or "").startswith("/files/"):
+            row["files"] += 1
+        if e.kind in ("ai", "automation", "api-token"):
+            row[{"ai": "ai", "automation": "auto", "api-token": "token"}[e.kind]] += 1
         row["labels"].add(e.label)
     for row in summary.values():
         row["labels"] = sorted(row["labels"])
@@ -278,6 +293,7 @@ def activity():
         pagination=pagination,
         token_page=token_page,
         kind=kind,
+        agent=agent,
         filters=filters,
     )
 

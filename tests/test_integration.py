@@ -17,6 +17,7 @@ from tests.helpers import (
     destroy_ctfd,
     gen_challenge,
     gen_fail,
+    gen_file,
     gen_flag,
     gen_solve,
     gen_team,
@@ -725,3 +726,72 @@ def test_honeypot_admin_page(teams_app):
             data={"nonce": nonce(client), "action": "remove-honeypot", "id": honeypot_id},
         )
         assert b"Honeypot flag removed" in r.data and b"No decoy flag yet" in r.data
+
+def test_attachment_tracking(app, monkeypatch):
+    from flask import Response
+    from types import SimpleNamespace
+
+    user_id = player(app)
+    with app.app_context():
+        challenge = gen_challenge(db, name="Archive")
+        gen_file(db, "hidden/brief.zip", challenge_id=challenge.id)
+        gen_file(db, "hidden/logo.png")
+        token = generate_user_token(Users.query.get(user_id), expiration=datetime.utcnow() + timedelta(days=1)).value
+    status = 200
+    uploader = SimpleNamespace(download=lambda location: Response("data", status=status))
+    monkeypatch.setattr("CTFd.views.get_uploader", lambda: uploader)
+    headers = {"Authorization": f"Token {token}", "Content-Type": "application/json", **BROWSER}
+    path = "/files/hidden/brief.zip?token=sample-secret"
+    with app.test_client() as client:
+        for status in [200, 206, 416]:
+            assert client.get(path, headers=headers).status_code == status
+        status = 200
+        assert client.get("/files/hidden/logo.png", headers=headers).status_code == 200
+        headers["User-Agent"] = "ChatGPT-User/1.0"
+        assert client.get(path, headers=headers).status_code == 200
+        headers["User-Agent"] = "curl/8.0"
+        assert client.get(path, headers=headers).status_code == 200
+    with app.app_context():
+        events = ClientEvent.query.order_by(ClientEvent.id).all()
+        assert [e.kind for e in events] == ["attachment", "attachment", "ai", "automation"]
+        assert all(e.path == "/files/brief.zip" and e.user_id == user_id for e in events)
+        assert "206" in events[1].label and "Archive" in events[0].label
+    with login_as_user(app, name="admin") as client:
+        page = client.get("/admin/warden/activity?kind=attachment&agent=CHATgpt")
+        assert page.data.count(b"GET /files/brief.zip") == 1
+        assert b"ChatGPT-User/1.0" in page.data
+        for kind, expected in [("attachment", 4), ("attachment-ai", 1), ("attachment-automation", 1)]:
+            page = client.get("/admin/warden/activity?kind=" + kind)
+            assert page.status_code == 200
+            assert page.data.count(b"GET /files/brief.zip") == expected
+            assert b"sample-secret" not in page.data
+
+def test_ai_agent_visible_on_token_requests(app):
+    user_id = player(app)
+    with app.app_context():
+        token = generate_user_token(Users.query.get(user_id), expiration=datetime.utcnow() + timedelta(days=1)).value
+    with app.test_client() as client:
+        headers = {"Authorization": f"Token {token}", "Content-Type": "application/json", "User-Agent": "ClaudeBot/1.0"}
+        for _ in range(2):
+            assert client.get("/api/v1/challenges", headers=headers).status_code == 200
+    with app.app_context():
+        event = ClientEvent.query.one()
+        assert event.kind == "ai" and event.user_agent == "ClaudeBot/1.0" and "API token" in event.label
+
+
+def test_player_token_browser_signal_filter(app):
+    user_id = player(app)
+    with app.app_context():
+        token = generate_user_token(Users.query.get(user_id), expiration=datetime.utcnow() + timedelta(days=1)).value
+    with app.test_client() as client:
+        for _ in range(2):
+            response = client.post(
+                "/warden/client-signal", headers={**BROWSER, "Authorization": f"Token {token}"},
+                json={"signals": ["Playwright", "WebDriver"], "page": "/challenges"},
+            )
+            assert response.status_code == 200
+    with login_as_user(app, name="admin") as client:
+        for kind in ("playwright", "browser-signals"):
+            page = client.get("/admin/warden/activity?kind=" + kind)
+            assert page.data.count(b"JS /challenges") == 1
+            assert b"Playwright, WebDriver" in page.data
